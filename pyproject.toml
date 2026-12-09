@@ -1,0 +1,31 @@
+[project]
+name = "reflective-research-agent"
+version = "0.1.0"
+description = "FastAPI app that plans and runs a multi-agent research workflow (Tavily, arXiv, Wikipedia)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aisuite>=0.2.0",
+    "docstring-parser>=0.18.0",
+    "fastapi>=0.165.2",
+    "jinja2>=3.1.6",
+    "openai>=3.66.0",
+    "pdfminer-six>=20260107",
+    "psycopg2-binary>=2.9.13",
+    "pymupdf>=2.2",
+    "python-dotenv>=1.2.4",
+    "requests>=2.34.2",
+    "sqlalchemy>=2.1.10",
+    "tavily-python>=0.8.5",
+    "uvicorn[standard]>=0.56.0",
+    "wikipedia>=1.4.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+package = false

@@ -1,7 +1,7 @@
-# Reflective Research Agent (FastAPI + Postgres, single container)
+# Reflective Research Agent (FastAPI + Postgres, Docker Compose)
 
 A FastAPI web app that plans a research workflow, runs tool-using agents (Tavily, arXiv, Wikipedia), and stores task state/results in Postgres.
-This repo includes a Docker setup that runs **Postgres + the API in one container** (for local/dev).
+It runs with **Docker Compose** as two services: the **app** (FastAPI/Uvicorn) and **db** (official Postgres image).
 
 ## Features
 
@@ -9,6 +9,7 @@ This repo includes a Docker setup that runs **Postgres + the API in one containe
 * `/generate_report` kicks off a threaded, multi-step agent workflow (planner → research/writer/editor).
 * `/task_progress/{task_id}` live status for each step/substep.
 * `/task_status/{task_id}` final status + report.
+* `/api` health check (used by the container healthcheck).
 
 ---
 
@@ -16,192 +17,153 @@ This repo includes a Docker setup that runs **Postgres + the API in one containe
 
 ```
 .
-├─ main.py                      # FastAPI app (your file shown above)
+├─ main.py                      # FastAPI app
 ├─ src/
 │  ├─ planning_agent.py         # planner_agent(), executor_agent_step()
-│  ├─ agents.py                 # research_agent, writer_agent, editor_agent  (example)
+│  ├─ agents.py                 # research_agent, writer_agent, editor_agent
 │  └─ research_tools.py         # tavily_search_tool, arxiv_search_tool, wikipedia_search_tool
 ├─ templates/
 │  └─ index.html                # UI page rendered by "/"
-├─ static/                      # optional static assets (css/js)
-├─ docker/
-│  └─ entrypoint.sh             # starts Postgres, prepares DB, then launches Uvicorn
-├─ requirements.txt
-├─ Dockerfile
+├─ static/                      # static assets
+├─ compose.yaml                 # app + db services
+├─ Dockerfile                   # app image (no database inside)
+├─ .dockerignore                # keeps .env and local junk out of the image
+├─ .env.example                 # template for your .env
+├─ pyproject.toml              # dependencies (managed with uv)
+├─ uv.lock                     # exact locked versions (commit this)
+├─ .python-version             # Python version (3.11)
 └─ README.md
 ```
-
-> Make sure `templates/index.html` and (optionally) `static/` exist and are copied into the image.
 
 ---
 
 ## Prerequisites
 
-* **Docker** (Desktop on Windows/macOS, or engine on Linux).
+* **Docker** with the Compose plugin (`docker compose version`).
+* A `.env` file in the project root with your API keys:
 
-
-* API keys stored in a `.env` file:
-
-  ```
-  OPENAI_API_KEY=your-open-api-key
+  ```bash
+  cp .env.example .env
+  # then edit .env
+  OPENAI_API_KEY=your-openai-api-key
   TAVILY_API_KEY=your-tavily-api-key
   ```
 
-* Python deps are installed by Docker from `requirements.txt`:
-
-  * `fastapi`, `uvicorn`, `sqlalchemy`, `python-dotenv`, `jinja2`, `requests`, `wikipedia`, etc.
-  * Plus any libs used by your `aisuite` client.
+  `.env` is git-ignored and excluded from the Docker build context (`.dockerignore`).
+  Compose injects it into the app container at runtime, so keys are never baked into the image.
 
 ---
 
-## Environment variables
-
-The app **reads only `DATABASE_URL`** at startup.
-
-* The container’s entrypoint sets a sane default for local dev:
-
-  ```
-  postgresql://app:local@127.0.0.1:5432/appdb
-  ```
-* To use Tavily:
-
-  * Provide `TAVILY_API_KEY` (via `.env` or `-e`).
-
-Optional (if you want to override defaults done by the entrypoint):
-
-* `POSTGRES_USER` (default `app`)
-* `POSTGRES_PASSWORD` (default `local`)
-* `POSTGRES_DB` (default `appdb`)
-
----
-
-## Build & Run (local/dev)
-
-### 1) Build
+## Run
 
 ```bash
-docker build -t fastapi-postgres-service .
+docker compose up -d --build     # build + start in the background
+docker compose ps                # both services should show (healthy)
+docker compose logs -f app       # follow app logs
 ```
-
-### 2) Run (foreground)
-
-```bash
-docker run --rm -it  -p 8000:8000  -p 5432:5432  --name fpsvc  --env-file .env  fastapi-postgres-service
-```
-
-You should see logs like:
-
-```
-🚀 Starting Postgres cluster 17/main...
-✅ Postgres is ready
-CREATE ROLE
-CREATE DATABASE
-🔗 DATABASE_URL=postgresql://app:local@127.0.0.1:5432/appdb
-INFO:     Uvicorn running on http://0.0.0.0:8000
-```
-
-### 3) Open the app
 
 * UI: [http://localhost:8000/](http://localhost:8000/)
 * Docs: [http://localhost:8000/docs](http://localhost:8000/docs)
+
+Stop:
+
+```bash
+docker compose down              # stop, keep the database volume
+docker compose down -v           # stop AND delete the database volume
+```
+
+Startup order is handled by Compose: `app` waits until `db` passes its `pg_isready` healthcheck.
+
+---
+
+## Configuration
+
+Compose builds `DATABASE_URL` for the app automatically:
+
+```
+postgresql+psycopg2://app:local@db:5432/appdb
+```
+
+(The explicit `+psycopg2` driver is needed: SQLAlchemy 2.1+ defaults `postgresql://` to psycopg 3, which is not installed.)
+
+Optional overrides, set in `.env` (defaults shown):
+
+| Variable             | Default | Purpose                          |
+|----------------------|---------|----------------------------------|
+| `POSTGRES_USER`      | `app`   | DB user                          |
+| `POSTGRES_PASSWORD`  | `local` | DB password                      |
+| `POSTGRES_DB`        | `appdb` | DB name                          |
+| `POSTGRES_HOST_PORT` | `5432`  | Host port for Postgres (localhost only) |
+| `APP_PORT`           | `8000`  | Host port for the app            |
+
+Models: the planner uses `openai:gpt-5.4-mini` (`src/planning_agent.py`); the research/writer/editor agents use `openai:gpt-4.1-mini` (`src/agents.py`).
 
 ---
 
 ## API quickstart
 
-### Kick off a run
-
 ```bash
 curl -X POST http://localhost:8000/generate_report \
   -H "Content-Type: application/json" \
-  -d '{"prompt": "Large Language Models for scientific discovery", "model":"openai:gpt-4o"}'
+  -d '{"prompt": "Large Language Models for scientific discovery"}'
 # -> {"task_id": "UUID..."}
-```
 
-### Poll progress
-
-```bash
 curl http://localhost:8000/task_progress/<TASK_ID>
-```
-
-### Final status + report
-
-```bash
 curl http://localhost:8000/task_status/<TASK_ID>
 ```
 
 ---
 
+## Database
+
+Data lives in the named volume `pgdata`, so it survives `docker compose down` and rebuilds.
+
+```bash
+# psql inside the db container
+docker compose exec db psql -U app -d appdb
+
+# or from the host (port bound to 127.0.0.1)
+psql "postgresql://app:local@localhost:5432/appdb"
+```
+
+> Note: `main.py` calls `Base.metadata.drop_all(...)` on startup, so the `tasks` table is reset every time the app starts.
+
+---
+
 ## Troubleshooting
 
-**I open [http://localhost:8000](http://localhost:8000) and see nothing / errors**
+**`env file .env not found`** – create it: `cp .env.example .env`.
 
-* Confirm `templates/index.html` exists inside the container:
+**Port already in use** – set `APP_PORT` or `POSTGRES_HOST_PORT` in `.env`.
 
-  ```bash
-  docker exec -it fpsvc bash -lc "ls -l /app/templates && ls -l /app/static || true"
-  ```
-* Watch logs while you load the page:
+**`ModuleNotFoundError: No module named 'psycopg'`** – `DATABASE_URL` is missing the `+psycopg2` driver (see Configuration).
 
-  ```bash
-  docker logs -f fpsvc
-  ```
+**Model `... has been deprecated` (404 from OpenAI)** – change the default `model` in `src/planning_agent.py` / `src/agents.py` to one your key can use.
 
-**Container asks for a Postgres password on startup**
+**Tavily / arXiv / Wikipedia errors** – check `TAVILY_API_KEY` in `.env` and network access; Wikipedia occasionally rate-limits.
 
-* The entrypoint uses **UNIX socket + peer auth** for admin tasks (no password).
-  Ensure you’re not calling `psql -h 127.0.0.1 -U postgres` in the script—use:
+---
 
-  ```bash
-  su -s /bin/bash postgres -c "psql -c '...'"
-  ```
+## Dependencies (uv)
 
-**`DATABASE_URL not set` error**
+Dependencies are managed with [uv](https://docs.astral.sh/uv/). `pyproject.toml` lists them, `uv.lock` pins exact versions,
+and the Docker image installs them with `uv sync --frozen`, so every build gets the same versions.
 
-* The entrypoint exports a default DSN. If you overrode it, ensure it’s valid:
-
-  ```
-  postgresql://<user>:<password>@<host>:<port>/<database>
-  ```
-
-**Tables disappear on restart**
-
-* In your `main.py` you call `Base.metadata.drop_all(...)` on startup.
-  Comment it out or guard with an env flag:
-
-  ```python
-  if os.getenv("RESET_DB_ON_STARTUP") == "1":
-      Base.metadata.drop_all(bind=engine)
-  ```
-
-**Tavily / arXiv / Wikipedia errors**
-
-* Provide `TAVILY_API_KEY` and ensure network access, provide in the root dir and `.env` file as follows:
+```bash
+uv add <package>          # add a dependency (updates pyproject.toml + uv.lock)
+uv remove <package>       # remove one
+uv lock --upgrade         # upgrade everything within the constraints
+uv sync                   # create/update a local .venv (includes dev tools: pytest, ruff)
+docker compose up -d --build   # rebuild the image after changing dependencies
 ```
-# OpenAI API Key
-OPENAI_API_KEY=your-open-api-key
-TAVILY_API_KEY=your-tavily-api-key
-```
-
-* Wikipedia rate limits sometimes; try later or handle exceptions gracefully.
 
 ---
 
 ## Development tips
 
-* **Hot reload** (optional): For dev, you can run Uvicorn with `--reload` if you mount your code:
+Hot reload: mount the code and run Uvicorn with `--reload`:
 
-  ```bash
-  docker run --rm -it -p 8000:8000 -p 5432:5432 \
-    -v "$PWD":/app \
-    --name fpsvc fastapi-postgres-service \
-    bash -lc "pg_ctlcluster \$(psql -V | awk '{print \$3}' | cut -d. -f1) main start && uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
-  ```
-
-* **Connect to DB from host:**
-
-  ```bash
-  psql "postgresql://app:local@localhost:5432/appdb"
-  ```
-
----
+```bash
+docker compose run --rm --service-ports -v "$PWD":/app app \
+  uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+```
